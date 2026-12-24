@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>تجربة أونلاين v2</title>
+<style>
+body{margin:0;background:#0b1224;color:#fff;font-family:sans-serif;text-align:center;touch-action:none;user-select:none}
+canvas{width:100%;max-width:600px;direction:ltr}
+#pad{display:grid;grid-template-columns:repeat(3,70px);gap:8px;justify-content:center;direction:ltr}
+button{height:60px;font-size:24px;border:0;border-radius:12px;background:#334155;color:#fff}
+</style>
+</head>
+<body>
+<p id="info">جاري الاتصال...</p>
+<canvas id="c" width="600" height="420"></canvas>
+<div id="pad">
+<span></span><button data-k="up">▲</button><span></span>
+<button data-k="left">◀</button><button data-k="hit">💥</button><button data-k="right">▶</button>
+<span></span><button data-k="down">▼</button>
+</div>
+<script>
+const g = document.getElementById('c').getContext('2d'), info = document.getElementById('info');
+const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+const held = {}; let me = 0, hit = false;
+ws.onopen = () => ws.send(JSON.stringify({ type: 'v2_join' }));
+ws.onclose = () => info.textContent = 'انقطع الاتصال، حدّث الصفحة';
+ws.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.type === 'v2_welcome') me = m.id;
+  if (m.type === 'v2_full') info.textContent = 'الغرفة مليانة';
+  if (m.type !== 'v2_state') return;
+  info.textContent = 'اللاعبين: ' + m.players.length + ' — إنت الأصفر';
+  m.grid.forEach((row, r) => row.forEach((t, c) => {
+    g.fillStyle = t === 0 ? '#475569' : t > 0 ? '#f97316' : '#020617';
+    g.fillRect(c * 30 + 1, r * 30 + 1, 28, 28);
+  }));
+  m.players.filter(p => p.alive).forEach(p => {
+    g.fillStyle = p.id === me ? '#facc15' : '#38bdf8';
+    g.beginPath(); g.arc(p.x * 30, p.y * 30, 12, 0, 7); g.fill();
+  });
+};
+document.querySelectorAll('button').forEach(b => {
+  b.onpointerdown = () => { if (b.dataset.k === 'hit') hit = true; else held[b.dataset.k] = 1; };
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => held[b.dataset.k] = 0;
+});
+setInterval(() => {
+  if (ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: 'v2_input', mx: (held.right || 0) - (held.left || 0), my: (held.down || 0) - (held.up || 0), hit }));
+  hit = false;
+}, 50);
+</script>
+</body>
+</html>
