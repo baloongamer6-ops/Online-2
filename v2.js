@@ -9,7 +9,7 @@ const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 
 function spawn(p) {
   const q = SEATS[p.seat];
   Object.assign(p, { x: q.x, y: q.y, vx: 0, vy: 0, faceX: q.fx, faceY: 0, walkPhase: 0, alive: true, falling: false,
-    fallScale: 1, fallAngle: 0, carving: true, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0,
+    fallScale: 1, fallAngle: 0, carving: false, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0,
     knockTimer: 0, still: 0, key: '', trail: [], mx: 0, my: 0 });
 }
 function reset() {
@@ -41,6 +41,7 @@ function handle(ws, msg) {
   if (!p) return false;
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
   if (msg.type === 'action' && p.alive && !countdown) {
+    if (msg.action === 'carve') { p.carving = !p.carving; if (!p.carving) clearTrail(p); p.key = ''; }
     if (msg.action === 'jump' && !p.jumpTimer) p.jumpTimer = 0.54;
     if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) p.jumpTimer = 0.55; }
     if (msg.action === 'pulse' && !p.pulseCd) {
@@ -84,6 +85,7 @@ function collapse(p) {
     if (cell.s === 0 && !seen.has(r * COLS + c)) Object.assign(cell, { s: 1, t: 0.9, team: p.team, trail: null });
   }
   p.trail = [];
+  p.carving = false;
 }
 
 function move(p) {
@@ -101,13 +103,14 @@ function move(p) {
   if (p.jumpTimer || p.dashTimer) return;    // in the air
   const r = Math.floor(p.y), c = Math.floor(p.x), cell = grid[r][c];
   if (cell.s === 2 || (cell.s === 1 && cell.team !== p.team)) {
-    p.alive = false; p.falling = true; clearTrail(p); return;
+    p.alive = false; p.falling = true; p.carving = false; clearTrail(p); return;
   }
   if (cell.s !== 0) return;
+  // standing still and crumbling applies with or without carving
   p.still = speed < 0.75 ? p.still + DT : 0;
   if (p.still >= 5) { cell.s = 2; p.still = 0; return; }
   const key = r + ',' + c;
-  if (key === p.key) return;
+  if (key === p.key || !p.carving) return;
   p.key = key;
   const own = p.trail.findIndex(t => t[0] === r && t[1] === c);
   if (own !== -1) { if (p.trail.length - own >= 4) collapse(p); return; }
@@ -152,6 +155,32 @@ function page() {
         settings.serverUrl = location.origin;
         connectWsServer({ type: 'v2_join' }, 'guest');
       }, 1500);
+      let fxGrid = [], fxPlayers = {};
+      setInterval(() => {
+        if (state.phase !== 'playing' || !state.grid.length) return;
+        let gone = 0, cracked = 0;
+        state.grid.forEach((row, r) => row.forEach((cell, c) => {
+          const i = r * row.length + c, was = fxGrid[i];
+          fxGrid[i] = cell.status;
+          if (was && was !== cell.status) {
+            if (cell.status === 'void') { if (gone++ < 24) spawnParticles(c + 0.5, r + 0.5, '#fbbf24', 4); }
+            else if (cell.status === 'warning') cracked++;
+          }
+        }));
+        if (cracked) { Sound.play('break'); state.shake = 8; }
+        if (gone) { Sound.play('shatter'); state.shake = 14; }
+        state.players.forEach(p => {
+          const was = fxPlayers[p.id];
+          if (was) {
+            if (p.falling && !was.falling) { Sound.play('fall'); spawnParticles(p.x, p.y, '#f87171', 20); addFloatingText(p.x, p.y - 0.6, '💀', '#fff'); }
+            if (p.pulseCd > was.pulseCd + 1) { state.shockwaves.push({ x: p.x, y: p.y, radius: 0.2, maxRadius: 3.8, color: '#38bdf8', life: 0.32 }); if (!p.isHuman) Sound.play('pulse'); }
+            if (p.jumpTimer > was.jumpTimer + 0.2) spawnParticles(p.x, p.y, '#e2e8f0', 8);
+            if (p.dashTimer > was.dashTimer + 0.1) spawnParticles(p.x, p.y, '#38bdf8', 12);
+            if (p.isHuman && p.carving && (Math.floor(p.x) !== Math.floor(was.x) || Math.floor(p.y) !== Math.floor(was.y))) Sound.play('carve');
+          }
+          fxPlayers[p.id] = { falling: p.falling, pulseCd: p.pulseCd, jumpTimer: p.jumpTimer, dashTimer: p.dashTimer, x: p.x, y: p.y };
+        });
+      }, 90);
       `;
   return html.replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 7.6)');
