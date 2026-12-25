@@ -138,19 +138,24 @@ function tick() {
   }
   const snap = {
     type: 'snapshot', forceStart: fresh, modeSize: 1, selectedMap: 'orbit', cols: COLS, rows: ROWS, phase: 'playing',
-    roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red, gridStr: encode(),
+    roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red,
     hooks: [], projectiles: [],
     players: list.map(({ trail, key, still, mx, my, seat, ...p }) => ({ ...p, name: 'لاعب ' + (seat + 1), skinId: '',
       hookCd: 0, buildCd: 0, buildUses: 0, superLeap: false, stunTimer: 0, invisTimer: 0, specialCd: 0,
       abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
   };
   fresh = false;
-  players.forEach((_, ws) => { if (ws.bufferedAmount < 65536) send(ws, snap); });
+  const gridStr = encode();
+  players.forEach((_, ws) => {
+    if (ws.bufferedAmount > 8192) return;
+    send(ws, snap.forceStart || ws.lastGrid !== gridStr ? { ...snap, gridStr } : snap);
+    ws.lastGrid = gridStr;
+  });
 }
 
 // Serve the real game, set to join this server as a guest
 function page() {
-  const html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
+  let html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
   const boot = `setTimeout(() => {
         settings.serverUrl = location.origin;
         connectWsServer({ type: 'v2_join' }, 'guest');
@@ -183,6 +188,15 @@ function page() {
       }, 90);
       `;
   // the game only fades screen shake on the host, so guests need it too
+  // hide network delay: keep the button state and don't drag the local player back to old positions
+  const patches = [
+    ["if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); }",
+     "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
+    ['p.netX = sp.x;', 'if (p.netCarve) { if (sp.carving === p.netCarve.v || Date.now() > p.netCarve.until) p.netCarve = null; else p.carving = p.netCarve.v; } p.netX = sp.x;'],
+    ['if (err > 2.8) {', 'const moving = Math.hypot(localMx, localMy) > 0.08; p.idle = moving ? 0 : (p.idle || 0) + dt; if (err > 5) {'],
+    ['const soft = 1 - Math.exp(-7 * dt);', 'const soft = 1 - Math.exp(-(moving ? (err > 1.5 ? 4 : 0.5) : (p.idle > 0.35 ? 8 : 0)) * dt);']
+  ];
+  for (const [a, b] of patches) html = html.replace(a, () => b);
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28);')
     .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 7.6)');
