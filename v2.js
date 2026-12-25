@@ -95,7 +95,7 @@ function moveHook(h) {
   const o = h.owner;
   if (!o.alive) return false;
   if (h.state === 'out') {
-    const step = 25 * DT;
+    const step = 36 * DT;
     h.x += h.dx * step; h.y += h.dy * step; h.traveled += step;
     for (const t of players.values()) {
       if (t.team === o.team || !t.alive || Math.hypot(t.x - h.x, t.y - h.y) >= 0.95) continue;
@@ -111,9 +111,9 @@ function moveHook(h) {
   if (h.state === 'pull' && !t.alive) return false;
   const dx = o.x - t.x, dy = o.y - t.y, d = Math.hypot(dx, dy);
   if (d < (h.state === 'pull' ? 1.35 : 0.9)) return false;
-  const step = Math.min(d, (h.state === 'pull' ? 24 : 30) * DT);
+  const step = Math.min(h.state === 'pull' ? d - 1.3 : d, (h.state === 'pull' ? 33 : 40) * DT);
   t.x += dx / d * step; t.y += dy / d * step;
-  if (h.state === 'pull') { h.x = t.x; h.y = t.y; }
+  if (h.state === 'pull') { h.x = t.x; h.y = t.y; t.knockTimer = t.stunTimer = 0.15; }
   return true;
 }
 
@@ -195,7 +195,11 @@ function tick() {
   const snap = {
     type: 'snapshot', forceStart: fresh, modeSize: 1, selectedMap: 'orbit', cols: COLS, rows: ROWS, phase: 'playing',
     roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red,
-    hooks: hooks.map(({ ownerId, team, x, y }) => ({ ownerId, team, x, y })), projectiles: [],
+    hooks: hooks.map(h => {
+      const o = h.owner, d = Math.hypot(o.x - h.x, o.y - h.y) || 1, v = h.state === 'pull' ? 33 : 40;
+      return { ownerId: h.ownerId, team: h.team, x: h.x, y: h.y,
+        vx: h.state === 'out' ? h.dx * 36 : (o.x - h.x) / d * v, vy: h.state === 'out' ? h.dy * 36 : (o.y - h.y) / d * v };
+    }), projectiles: [],
     players: list.map(({ trail, key, still, mx, my, seat, ...p }) => ({ ...p, name: 'لاعب ' + (seat + 1), skinId: '',
       invisTimer: 0, specialCd: 0,
       abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
@@ -239,10 +243,19 @@ function page() {
             if (p.pulseCd > was.pulseCd + 1) { state.shockwaves.push({ x: p.x, y: p.y, radius: 0.2, maxRadius: 3.8, color: '#38bdf8', life: 0.32 }); if (!p.isHuman) Sound.play('pulse'); }
             if (p.jumpTimer > was.jumpTimer + 0.2) spawnParticles(p.x, p.y, '#e2e8f0', 8);
             if (p.dashTimer > was.dashTimer + 0.1) spawnParticles(p.x, p.y, '#38bdf8', 12);
-            if (p.buildUses < was.buildUses) { for (let n = 0; n < 12; n++) spawnParticles(p.x + Math.random() * 4 - 2, p.y + Math.random() * 4 - 2, '#a78bfa', 2); if (!p.isHuman) Sound.play('build'); }
+            if (p.buildUses < was.buildUses) {
+              for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+                const tr = Math.max(0, Math.min(state.grid.length - 1, Math.floor(p.y) + dr)), tc = Math.max(0, Math.min(state.grid[0].length - 1, Math.floor(p.x) + dc));
+                state.grid[tr][tc].buildFlash = 1;
+                spawnParticles(tc + 0.5, tr + 0.5, '#a78bfa', 4);
+              }
+              if (p.isHuman) addFloatingText(p.x, p.y - 0.7, 'بناء 25 مربعاً! (' + p.buildUses + ' متبقي)', '#c4b5fd');
+              else Sound.play('build');
+            }
+            if (p.stunTimer > 0 && !(was.stun > 0)) { Sound.play('hook_hit'); spawnParticles(p.x, p.y, '#facc15', 14); }
             if (p.isHuman && p.carving && (Math.floor(p.x) !== Math.floor(was.x) || Math.floor(p.y) !== Math.floor(was.y))) Sound.play('carve');
           }
-          fxPlayers[p.id] = { falling: p.falling, pulseCd: p.pulseCd, jumpTimer: p.jumpTimer, dashTimer: p.dashTimer, buildUses: p.buildUses, x: p.x, y: p.y };
+          fxPlayers[p.id] = { falling: p.falling, pulseCd: p.pulseCd, jumpTimer: p.jumpTimer, dashTimer: p.dashTimer, buildUses: p.buildUses, stun: p.stunTimer, x: p.x, y: p.y };
         });
       }, 90);
       `;
@@ -253,10 +266,10 @@ function page() {
      "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
     ['p.netX = sp.x;', 'if (p.netCarve) { if (sp.carving === p.netCarve.v || Date.now() > p.netCarve.until) p.netCarve = null; else p.carving = p.netCarve.v; } p.netX = sp.x;'],
     ['if (err > 2.8) {', 'const moving = Math.hypot(localMx, localMy) > 0.08; p.idle = moving ? 0 : (p.idle || 0) + dt; if (err > 5) {'],
-    ['const soft = 1 - Math.exp(-7 * dt);', 'const soft = 1 - Math.exp(-(moving ? (err > 1.5 ? 4 : 0.5) : (p.idle > 0.35 ? 8 : 0)) * dt);']
+    ['const soft = 1 - Math.exp(-7 * dt);', 'const soft = 1 - Math.exp(-(p.knockTimer > 0 ? 20 : moving ? (err > 1.5 ? 4 : 0.5) : (p.idle > 0.35 ? 8 : 0)) * dt);']
   ];
   for (const [a, b] of patches) html = html.replace(a, () => b);
-  return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28);')
+  return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); }));')
     .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : p.dashTimer > 0 ? (p.superLeap ? 20 : 15.5) : p.jumpTimer > 0 ? 9.2 : 7.6)');
 }
