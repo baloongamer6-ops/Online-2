@@ -302,6 +302,9 @@ function page() {
     ['const soft = 1 - Math.exp(-7 * dt);', 'const soft = 1 - Math.exp(-(p.knockTimer > 0 ? 20 : moving ? (err > 1.5 ? 4 : 0.5) : (p.idle > 0.35 ? 8 : 0)) * dt);']
   ];
   for (const [a, b] of patches) html = html.replace(a, () => b);
+  html = html.replace("'⏳ بانتظار القائد...'", "'⏳ مباراة جديدة بعد شوي...'");
+  // some menu elements don't exist in the page; without ?. the round/match result handler crashes halfway
+  html = html.replace(/\b(elModalInstr|elModeRow|elDiffRow)\.classList\./g, '$1?.classList.');
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
     .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : p.dashTimer > 0 ? (p.superLeap ? 20 : 15.5) : p.jumpTimer > 0 ? 9.2 : 7.6)');
