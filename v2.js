@@ -41,7 +41,7 @@ function handle(ws, msg) {
   if (!p) return false;
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
   if (msg.type === 'action' && p.alive && !countdown) {
-    if (msg.action === 'carve') { p.carving = !p.carving; if (!p.carving) clearTrail(p); p.key = ''; }
+    if (msg.action === 'carve') { p.carving = !p.carving; if (!p.carving) { if (p.trail.length >= 4) collapse(p); else clearTrail(p); } p.key = ''; }
     if (msg.action === 'jump' && !p.jumpTimer) p.jumpTimer = 0.54;
     if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) p.jumpTimer = 0.55; }
     if (msg.action === 'pulse' && !p.pulseCd) {
@@ -182,7 +182,9 @@ function page() {
         });
       }, 90);
       `;
-  return html.replace('function connectWsServer(', () => boot + 'function connectWsServer(')
+  // the game only fades screen shake on the host, so guests need it too
+  return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28);')
+    .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 7.6)');
 }
 
