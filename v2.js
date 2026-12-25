@@ -144,11 +144,13 @@ function tick() {
       hookCd: 0, buildCd: 0, buildUses: 0, superLeap: false, stunTimer: 0, invisTimer: 0, specialCd: 0,
       abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
   };
+  if (fresh) players.forEach((_, ws) => { ws.needStart = true; });
   fresh = false;
   const gridStr = encode();
   players.forEach((_, ws) => {
     if (ws.bufferedAmount > 8192) return;
-    send(ws, snap.forceStart || ws.lastGrid !== gridStr ? { ...snap, gridStr } : snap);
+    send(ws, ws.needStart || ws.lastGrid !== gridStr ? { ...snap, forceStart: !!ws.needStart, gridStr } : snap);
+    ws.needStart = false;
     ws.lastGrid = gridStr;
   });
 }
@@ -160,7 +162,7 @@ function page() {
         settings.serverUrl = location.origin;
         connectWsServer({ type: 'v2_join' }, 'guest');
       }, 1500);
-      let fxGrid = [], fxPlayers = {};
+      let fxGrid = [], fxPlayers = {}, quietUntil = 0;
       setInterval(() => {
         if (state.phase !== 'playing' || !state.grid.length) return;
         let gone = 0, cracked = 0;
@@ -168,12 +170,12 @@ function page() {
           const i = r * row.length + c, was = fxGrid[i];
           fxGrid[i] = cell.status;
           if (was && was !== cell.status) {
-            if (cell.status === 'void') { if (gone++ < 24) spawnParticles(c + 0.5, r + 0.5, '#fbbf24', 4); }
+            if (cell.status === 'void') { if (gone++ % 4 === 0 && gone < 24) spawnParticles(c + 0.5, r + 0.5, '#fbbf24', 2); }
             else if (cell.status === 'warning') cracked++;
           }
         }));
-        if (cracked) { Sound.play('break'); state.shake = 8; }
-        if (gone) { Sound.play('shatter'); state.shake = 14; }
+        if (cracked) Sound.play('click');
+        if (gone && Date.now() > quietUntil) { quietUntil = Date.now() + 700; Sound.play('break'); state.shake = 3; }
         state.players.forEach(p => {
           const was = fxPlayers[p.id];
           if (was) {
@@ -190,6 +192,8 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    ['antialias: true, alpha: true', 'antialias: false, alpha: true'],
+    ['setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))', 'setPixelRatio(1)'],
     ["if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); }",
      "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
     ['p.netX = sp.x;', 'if (p.netCarve) { if (sp.carving === p.netCarve.v || Date.now() > p.netCarve.until) p.netCarve = null; else p.carving = p.netCarve.v; } p.netX = sp.x;'],
