@@ -3,7 +3,8 @@ const fs = require('fs'), path = require('path');
 const COLS = 44, ROWS = 30, DT = 0.05, SPEED = 7.6;
 const SEATS = [{ id: 'r0', team: 'red', x: 8.5, y: 15.5, fx: 1 }, { id: 'b0', team: 'blue', x: 35.5, y: 15.5, fx: -1 }];
 const players = new Map();   // ws -> player
-let hooks = [], grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true;
+let hooks = [], grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true, pause = 0, matchOver = false, endReason = '';
+const NEEDED = 2;   // rounds to win a match, same as the game
 
 const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 warning, 2 void
 function spawn(p) {
@@ -16,7 +17,7 @@ function reset() {
   grid = Array.from({ length: ROWS }, () => Array.from({ length: COLS }, newCell));
   hooks = [];
   players.forEach(spawn);
-  time = 150; countdown = 3; resetIn = 0; fresh = true;
+  time = 150; countdown = 3; resetIn = 0; pause = 0; matchOver = false; fresh = true;
 }
 reset();
 
@@ -180,6 +181,11 @@ const encode = () => grid.map(row => row.map(c =>
 function tick() {
   if (!players.size) return;
   const list = [...players.values()];
+  if (pause) {   // the phones are showing the round or match result
+    if ((pause = Math.max(0, pause - DT))) return;
+    if (matchOver) { round = 1; wins = { blue: 0, red: 0 }; } else round++;
+    reset();
+  }
   if (list.length === 2) {
     if (countdown) countdown = Math.max(0, countdown - DT);
     else {
@@ -188,8 +194,19 @@ function tick() {
       list.forEach(move);
       hooks = hooks.filter(moveHook);
       const alive = list.filter(p => p.alive);
-      if (!resetIn && (alive.length < 2 || !time)) { resetIn = 3; if (alive.length === 1) wins[alive[0].team]++; }
-      if (resetIn && (resetIn -= DT) <= 0) { round++; reset(); }
+      if (!resetIn && (alive.length < 2 || !time)) {
+        resetIn = 1.2;   // let the fall animation play first
+        endReason = !time ? 'انتهى الوقت' : 'سقط الخصم';
+      }
+      if (resetIn && (resetIn -= DT) <= 0) {
+        const winner = alive.length === 1 ? alive[0].team : 'draw';
+        if (winner !== 'draw') wins[winner]++;
+        matchOver = wins.blue >= NEEDED || wins.red >= NEEDED;
+        pause = matchOver ? 15 : 4;
+        players.forEach((_, ws) => send(ws, { type: 'round_end', phase: matchOver ? 'match_end' : 'round_end', winnerTeam: winner,
+          reason: endReason, round: matchOver ? round : round + 1, blueWins: wins.blue, redWins: wins.red }));
+        return;
+      }
     }
   }
   const snap = {
@@ -262,6 +279,7 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    ["if (!msg.forceStart && (state.phase === 'match_end'", "if (msg.forceStart) state.net._lastRoundEndKey = null; if (!msg.forceStart && (state.phase === 'match_end'"],
     ["if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); }",
      "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
     ['p.netX = sp.x;', 'if (p.netCarve) { if (sp.carving === p.netCarve.v || Date.now() > p.netCarve.until) p.netCarve = null; else p.carving = p.netCarve.v; } p.netX = sp.x;'],
