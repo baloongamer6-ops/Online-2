@@ -9,7 +9,7 @@ const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 
 function spawn(p) {
   const q = SEATS[p.seat];
   Object.assign(p, { x: q.x, y: q.y, vx: 0, vy: 0, faceX: q.fx, faceY: 0, walkPhase: 0, alive: true, falling: false,
-    fallScale: 1, fallAngle: 0, carving: false, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0,
+    fallScale: 1, fallAngle: 0, carving: false, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0, jumpMax: 0.54, superLeap: false,
     knockTimer: 0, still: 0, key: '', trail: [], mx: 0, my: 0 });
 }
 function reset() {
@@ -42,8 +42,8 @@ function handle(ws, msg) {
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
   if (msg.type === 'action' && p.alive && !countdown) {
     if (msg.action === 'carve') { p.carving = !p.carving; if (!p.carving) { if (p.trail.length >= 4) collapse(p); else clearTrail(p); } p.key = ''; }
-    if (msg.action === 'jump' && !p.jumpTimer) p.jumpTimer = 0.54;
-    if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) p.jumpTimer = 0.55; }
+    if (msg.action === 'jump' && !p.jumpTimer) { p.jumpTimer = p.jumpMax = 0.54; if (p.dashTimer) { p.superLeap = true; p.jumpTimer = p.jumpMax = 0.66; p.dashTimer = Math.max(p.dashTimer, 0.34); } }
+    if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) { p.superLeap = true; p.jumpTimer = Math.max(p.jumpTimer, 0.42); p.jumpMax = 0.55; p.dashTimer = 0.34; } }
     if (msg.action === 'pulse' && !p.pulseCd) {
       p.pulseCd = 3;
       players.forEach(o => {
@@ -91,10 +91,11 @@ function collapse(p) {
 function move(p) {
   for (const k of ['pulseCd', 'dashCd', 'dashTimer', 'jumpTimer', 'knockTimer']) p[k] = Math.max(0, p[k] - DT);
   if (!p.alive) { p.fallScale = Math.max(0, p.fallScale - DT * 2); p.fallAngle += DT * 8; p.falling = p.fallScale > 0; return; }
+  if (!p.jumpTimer) p.superLeap = false;
   const len = Math.hypot(p.mx, p.my), k = len > 1 ? 1 / len : 1;
   if (len > 0.1) { p.faceX = p.mx / len; p.faceY = p.my / len; }
-  if (p.dashTimer) { p.vx = p.faceX * 22; p.vy = p.faceY * 22; }
-  else if (!p.knockTimer) { p.vx = p.mx * k * SPEED; p.vy = p.my * k * SPEED; }
+  if (p.dashTimer) { const v = p.superLeap ? 20 : 15.5; p.vx = p.faceX * v; p.vy = p.faceY * v; }
+  else if (!p.knockTimer) { const v = p.jumpTimer ? 9.2 : SPEED; p.vx = p.mx * k * v; p.vy = p.my * k * v; }
   p.x = clamp(p.x + p.vx * DT, 0.1, COLS - 0.1);
   p.y = clamp(p.y + p.vy * DT, 0.1, ROWS - 0.1);
   const speed = Math.hypot(p.vx, p.vy);
@@ -141,7 +142,7 @@ function tick() {
     roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red,
     hooks: [], projectiles: [],
     players: list.map(({ trail, key, still, mx, my, seat, ...p }) => ({ ...p, name: 'لاعب ' + (seat + 1), skinId: '',
-      hookCd: 0, buildCd: 0, buildUses: 0, superLeap: false, stunTimer: 0, invisTimer: 0, specialCd: 0,
+      hookCd: 0, buildCd: 0, buildUses: 0, stunTimer: 0, invisTimer: 0, specialCd: 0,
       abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
   };
   if (fresh) players.forEach((_, ws) => { ws.needStart = true; });
@@ -192,8 +193,6 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
-    ['antialias: true, alpha: true', 'antialias: false, alpha: true'],
-    ['setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))', 'setPixelRatio(1)'],
     ["if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); }",
      "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
     ['p.netX = sp.x;', 'if (p.netCarve) { if (sp.carving === p.netCarve.v || Date.now() > p.netCarve.until) p.netCarve = null; else p.carving = p.netCarve.v; } p.netX = sp.x;'],
@@ -203,7 +202,7 @@ function page() {
   for (const [a, b] of patches) html = html.replace(a, () => b);
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28);')
     .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
-    .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 7.6)');
+    .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : p.dashTimer > 0 ? (p.superLeap ? 20 : 15.5) : p.jumpTimer > 0 ? 9.2 : 7.6)');
 }
 
 module.exports = (app) => {
