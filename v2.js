@@ -1,75 +1,164 @@
-// Stage 1: the server owns movement and tiles. Clients only send input.
-const path = require('path');
-const COLS = 20, ROWS = 14, SPEED = 5, DT = 0.05, MAX = 6;
+// The server plays the role of the "host": it runs the match and every phone is an equal guest.
+const fs = require('fs'), path = require('path');
+const COLS = 44, ROWS = 30, DT = 0.05, SPEED = 7.6;
+const SEATS = [{ id: 'r0', team: 'red', x: 8.5, y: 15.5, fx: 1 }, { id: 'b0', team: 'blue', x: 35.5, y: 15.5, fx: -1 }];
 const players = new Map();   // ws -> player
-let grid, resetIn = 0, nextId = 1;
+let grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true;
 
+const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 warning, 2 void
+function spawn(p) {
+  const q = SEATS[p.seat];
+  Object.assign(p, { x: q.x, y: q.y, vx: 0, vy: 0, faceX: q.fx, faceY: 0, walkPhase: 0, alive: true, falling: false,
+    fallScale: 1, fallAngle: 0, carving: true, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0,
+    knockTimer: 0, still: 0, key: '', trail: [], mx: 0, my: 0 });
+}
 function reset() {
-  grid = Array.from({ length: ROWS }, () => Array(COLS).fill(0)); // 0 ok, >0 cracking, -1 gone
-  let i = 0;
-  for (const p of players.values()) {
-    Object.assign(p, { x: 2.5 + (i % 3) * 7, y: i < 3 ? 2.5 : 11.5, fx: 1, fy: 0, alive: true, cd: 0, mx: 0, my: 0 });
-    i++;
-  }
-  resetIn = 0;
+  grid = Array.from({ length: ROWS }, () => Array.from({ length: COLS }, newCell));
+  players.forEach(spawn);
+  time = 150; countdown = 3; resetIn = 0; fresh = true;
 }
 reset();
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const num = v => clamp(Number(v) || 0, -1, 1);   // never trust the client
+const num = v => clamp(Number(v) || 0, -1, 1);
+const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 function handle(ws, msg) {
   if (msg.type === 'v2_join') {
     if (players.has(ws)) return true;
-    if (players.size >= MAX) { ws.send(JSON.stringify({ type: 'v2_full' })); return true; }
-    const p = { id: nextId++, x: 2.5, y: 2.5, fx: 1, fy: 0, mx: 0, my: 0, cd: 0, alive: players.size < 2 };
+    const used = [...players.values()].map(p => p.seat);
+    const seat = [0, 1].find(i => !used.includes(i));
+    if (seat === undefined) { send(ws, { type: 'join_error', reason: 'الغرفة مليانة' }); return true; }
+    const p = { seat, id: SEATS[seat].id, team: SEATS[seat].team };
     players.set(ws, p);
-    ws.on('close', () => players.delete(ws));
-    if (players.size <= 2) reset();   // later joiners wait for the next round
-    ws.send(JSON.stringify({ type: 'v2_welcome', id: p.id }));
+    ws.on('close', () => { players.delete(ws); fresh = true; });
+    send(ws, { type: 'lobby_sync', assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'private' });
+    round = 1; wins = { blue: 0, red: 0 }; reset();
     return true;
   }
-  if (msg.type === 'v2_input') {
-    const p = players.get(ws);
-    if (p) { p.mx = num(msg.mx); p.my = num(msg.my); if (msg.hit) p.hit = true; }
-    return true;
+  const p = players.get(ws);
+  if (!p) return false;
+  if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
+  if (msg.type === 'action' && p.alive && !countdown) {
+    if (msg.action === 'jump' && !p.jumpTimer) p.jumpTimer = 0.54;
+    if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) p.jumpTimer = 0.55; }
+    if (msg.action === 'pulse' && !p.pulseCd) {
+      p.pulseCd = 3;
+      players.forEach(o => {
+        const dx = o.x - p.x, dy = o.y - p.y, d = Math.hypot(dx, dy);
+        if (o === p || !o.alive || d >= 4.2 || d < 0.01) return;
+        const f = (4.2 - d) * 5.5 + 13.5;
+        Object.assign(o, { vx: dx / d * f, vy: dy / d * f, knockTimer: 0.34 });
+        clearTrail(o);
+      });
+    }
   }
-  return false;
+  return true;
 }
+
+function clearTrail(p) {
+  p.trail.forEach(([r, c]) => { grid[r][c].trail = null; });
+  p.trail = [];
+}
+
+// Break the trail and everything it closes off from the edges and holes
+function collapse(p) {
+  const onTrail = new Set(p.trail.map(([r, c]) => r * COLS + c));
+  const seen = new Set(), queue = [];
+  const visit = (r, c) => {
+    const k = r * COLS + c;
+    if (r < 0 || r >= ROWS || c < 0 || c >= COLS || seen.has(k) || onTrail.has(k)) return;
+    seen.add(k); queue.push([r, c]);
+  };
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (!r || !c || r === ROWS - 1 || c === COLS - 1 || grid[r][c].s === 2) visit(r, c);
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const [r, c] = queue[i];
+    if (grid[r][c].s === 2) continue;
+    visit(r + 1, c); visit(r - 1, c); visit(r, c + 1); visit(r, c - 1);
+  }
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const cell = grid[r][c];
+    if (cell.s === 0 && !seen.has(r * COLS + c)) Object.assign(cell, { s: 1, t: 0.9, team: p.team, trail: null });
+  }
+  p.trail = [];
+}
+
+function move(p) {
+  for (const k of ['pulseCd', 'dashCd', 'dashTimer', 'jumpTimer', 'knockTimer']) p[k] = Math.max(0, p[k] - DT);
+  if (!p.alive) { p.fallScale = Math.max(0, p.fallScale - DT * 2); p.fallAngle += DT * 8; p.falling = p.fallScale > 0; return; }
+  const len = Math.hypot(p.mx, p.my), k = len > 1 ? 1 / len : 1;
+  if (len > 0.1) { p.faceX = p.mx / len; p.faceY = p.my / len; }
+  if (p.dashTimer) { p.vx = p.faceX * 22; p.vy = p.faceY * 22; }
+  else if (!p.knockTimer) { p.vx = p.mx * k * SPEED; p.vy = p.my * k * SPEED; }
+  p.x = clamp(p.x + p.vx * DT, 0.1, COLS - 0.1);
+  p.y = clamp(p.y + p.vy * DT, 0.1, ROWS - 0.1);
+  const speed = Math.hypot(p.vx, p.vy);
+  p.walkPhase += speed * DT * 1.6;
+
+  if (p.jumpTimer || p.dashTimer) return;    // in the air
+  const r = Math.floor(p.y), c = Math.floor(p.x), cell = grid[r][c];
+  if (cell.s === 2 || (cell.s === 1 && cell.team !== p.team)) {
+    p.alive = false; p.falling = true; clearTrail(p); return;
+  }
+  if (cell.s !== 0) return;
+  p.still = speed < 0.75 ? p.still + DT : 0;
+  if (p.still >= 5) { cell.s = 2; p.still = 0; return; }
+  const key = r + ',' + c;
+  if (key === p.key) return;
+  p.key = key;
+  const own = p.trail.findIndex(t => t[0] === r && t[1] === c);
+  if (own !== -1) { if (p.trail.length - own >= 4) collapse(p); return; }
+  p.trail.push([r, c]); cell.trail = p.team;
+  const nearHole = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([a, b]) => !grid[r + a] || !grid[r + a][c + b] || grid[r + a][c + b].s === 2);
+  if (nearHole && p.trail.length >= 4) collapse(p);
+}
+
+const encode = () => grid.map(row => row.map(c =>
+  c.s === 2 ? '1' : c.s === 1 ? (c.team === 'blue' ? '2' : '3') : c.trail ? (c.trail === 'blue' ? '4' : '5') : '0').join('')).join('');
 
 function tick() {
   if (!players.size) return;
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    if (grid[r][c] > 0) { grid[r][c] -= DT; if (grid[r][c] <= 0) grid[r][c] = -1; }
-  }
-  for (const p of players.values()) {
-    const hit = p.hit; p.hit = false;
-    if (!p.alive) continue;
-    p.cd = Math.max(0, p.cd - DT);
-    const len = Math.hypot(p.mx, p.my), k = len > 1 ? 1 / len : 1;
-    p.x = clamp(p.x + p.mx * k * SPEED * DT, 0.05, COLS - 0.05);
-    p.y = clamp(p.y + p.my * k * SPEED * DT, 0.05, ROWS - 0.05);
-    if (len > 0.1) { p.fx = p.mx / len; p.fy = p.my / len; }
-    if (hit && p.cd === 0) {                 // crack a 3x3 patch ahead
-      p.cd = 1.2;
-      const cx = Math.floor(p.x + p.fx * 2.5), cy = Math.floor(p.y + p.fy * 2.5);
-      for (let r = cy - 1; r <= cy + 1; r++) for (let c = cx - 1; c <= cx + 1; c++) {
-        if (grid[r] && grid[r][c] === 0) grid[r][c] = 0.8;
-      }
+  const list = [...players.values()];
+  if (list.length === 2) {
+    if (countdown) countdown = Math.max(0, countdown - DT);
+    else {
+      time = Math.max(0, time - DT);
+      grid.forEach(row => row.forEach(c => { if (c.s === 1 && (c.t -= DT) <= 0) c.s = 2; }));
+      list.forEach(move);
+      const alive = list.filter(p => p.alive);
+      if (!resetIn && (alive.length < 2 || !time)) { resetIn = 3; if (alive.length === 1) wins[alive[0].team]++; }
+      if (resetIn && (resetIn -= DT) <= 0) { round++; reset(); }
     }
-    if (grid[Math.floor(p.y)][Math.floor(p.x)] === -1) p.alive = false;
   }
-  const all = [...players.values()];
-  if (all.length > 1 && !resetIn && all.filter(p => p.alive).length <= 1) resetIn = 3;
-  if (all.length === 1 && !all[0].alive && !resetIn) resetIn = 2;
-  if (resetIn) { resetIn -= DT; if (resetIn <= 0) reset(); }
-  const state = JSON.stringify({ type: 'v2_state', grid,
-    players: all.map(p => ({ id: p.id, x: +p.x.toFixed(2), y: +p.y.toFixed(2), alive: p.alive })) });
-  for (const ws of players.keys()) if (ws.readyState === 1 && ws.bufferedAmount < 65536) ws.send(state);
+  const snap = {
+    type: 'snapshot', forceStart: fresh, modeSize: 1, selectedMap: 'orbit', cols: COLS, rows: ROWS, phase: 'playing',
+    roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red, gridStr: encode(),
+    hooks: [], projectiles: [],
+    players: list.map(({ trail, key, still, mx, my, seat, ...p }) => ({ ...p, name: 'لاعب ' + (seat + 1), skinId: '',
+      hookCd: 0, buildCd: 0, buildUses: 0, superLeap: false, stunTimer: 0, invisTimer: 0, specialCd: 0,
+      abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
+  };
+  fresh = false;
+  players.forEach((_, ws) => { if (ws.bufferedAmount < 65536) send(ws, snap); });
+}
+
+// Serve the real game, set to join this server as a guest
+function page() {
+  const html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
+  const boot = `setTimeout(() => {
+        settings.serverUrl = location.origin;
+        connectWsServer({ type: 'v2_join' }, 'guest');
+      }, 1500);
+      `;
+  return html.replace('function connectWsServer(', () => boot + 'function connectWsServer(')
+    .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 7.6)');
 }
 
 module.exports = (app) => {
-  app.get('/v2', (_req, res) => res.sendFile(path.join(__dirname, 'v2.html')));
+  const html = page();
+  app.get('/v2', (_req, res) => res.type('html').send(html));
   setInterval(tick, DT * 1000);
   return handle;
 };
