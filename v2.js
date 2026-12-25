@@ -3,17 +3,18 @@ const fs = require('fs'), path = require('path');
 const COLS = 44, ROWS = 30, DT = 0.05, SPEED = 7.6;
 const SEATS = [{ id: 'r0', team: 'red', x: 8.5, y: 15.5, fx: 1 }, { id: 'b0', team: 'blue', x: 35.5, y: 15.5, fx: -1 }];
 const players = new Map();   // ws -> player
-let grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true;
+let hooks = [], grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true;
 
 const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 warning, 2 void
 function spawn(p) {
   const q = SEATS[p.seat];
   Object.assign(p, { x: q.x, y: q.y, vx: 0, vy: 0, faceX: q.fx, faceY: 0, walkPhase: 0, alive: true, falling: false,
     fallScale: 1, fallAngle: 0, carving: false, pulseCd: 0, dashCd: 0, dashTimer: 0, jumpCd: 0, jumpTimer: 0, jumpMax: 0.54, superLeap: false,
-    knockTimer: 0, still: 0, key: '', trail: [], mx: 0, my: 0 });
+    knockTimer: 0, stunTimer: 0, hookCd: 0, buildCd: 0, buildUses: 3, still: 0, key: '', trail: [], mx: 0, my: 0 });
 }
 function reset() {
   grid = Array.from({ length: ROWS }, () => Array.from({ length: COLS }, newCell));
+  hooks = [];
   players.forEach(spawn);
   time = 150; countdown = 3; resetIn = 0; fresh = true;
 }
@@ -40,7 +41,9 @@ function handle(ws, msg) {
   const p = players.get(ws);
   if (!p) return false;
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
-  if (msg.type === 'action' && p.alive && !countdown) {
+  if (msg.type === 'action' && p.alive && !countdown && !p.stunTimer) {
+    if (msg.action === 'hook' && !p.hookCd) throwHook(p, Number(msg.dx) || 0, Number(msg.dy) || 0);
+    if (msg.action === 'build' && !p.buildCd && p.buildUses > 0) build(p);
     if (msg.action === 'carve') { p.carving = !p.carving; if (!p.carving) { if (p.trail.length >= 4) collapse(p); else clearTrail(p); } p.key = ''; }
     if (msg.action === 'jump' && !p.jumpTimer) { p.jumpTimer = p.jumpMax = 0.54; if (p.dashTimer) { p.superLeap = true; p.jumpTimer = p.jumpMax = 0.66; p.dashTimer = Math.max(p.dashTimer, 0.34); } }
     if (msg.action === 'dash' && !p.dashCd) { p.dashCd = 1.8; p.dashTimer = 0.25; if (p.jumpTimer) { p.superLeap = true; p.jumpTimer = Math.max(p.jumpTimer, 0.42); p.jumpMax = 0.55; p.dashTimer = 0.34; } }
@@ -61,6 +64,57 @@ function handle(ws, msg) {
 function clearTrail(p) {
   p.trail.forEach(([r, c]) => { grid[r][c].trail = null; });
   p.trail = [];
+}
+
+function build(p) {
+  p.buildUses--; p.buildCd = 1;
+  const r = Math.floor(p.y), c = Math.floor(p.x);
+  for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+    Object.assign(grid[clamp(r + dr, 0, ROWS - 1)][clamp(c + dc, 0, COLS - 1)], { s: 0, t: 0, team: null });
+  }
+}
+
+function throwHook(p, dx, dy) {
+  p.hookCd = 9;
+  if (Math.hypot(dx, dy) <= 0.1) {   // no drag: aim at the nearest enemy, else straight ahead
+    let best = 14;
+    dx = p.faceX; dy = p.faceY;
+    players.forEach(o => {
+      const d = Math.hypot(o.x - p.x, o.y - p.y);
+      if (o.alive && o.team !== p.team && d < best) { best = d; dx = o.x - p.x; dy = o.y - p.y; }
+    });
+  }
+  const l = Math.hypot(dx, dy) || 1;
+  dx /= l; dy /= l;
+  p.faceX = dx; p.faceY = dy;
+  hooks.push({ owner: p, ownerId: p.id, team: p.team, x: p.x + dx * 0.5, y: p.y + dy * 0.5, dx, dy, traveled: 0, state: 'out', target: null });
+}
+
+// Same speeds and ranges as the offline game
+function moveHook(h) {
+  const o = h.owner;
+  if (!o.alive) return false;
+  if (h.state === 'out') {
+    const step = 25 * DT;
+    h.x += h.dx * step; h.y += h.dy * step; h.traveled += step;
+    for (const t of players.values()) {
+      if (t.team === o.team || !t.alive || Math.hypot(t.x - h.x, t.y - h.y) >= 0.95) continue;
+      Object.assign(h, { state: 'pull', target: t });
+      Object.assign(t, { stunTimer: 0.35, knockTimer: 0.35, vx: 0, vy: 0, carving: false });
+      clearTrail(t);
+      return true;
+    }
+    if (h.traveled >= 13.5) h.state = 'back';
+    return true;
+  }
+  const t = h.state === 'pull' ? h.target : h;
+  if (h.state === 'pull' && !t.alive) return false;
+  const dx = o.x - t.x, dy = o.y - t.y, d = Math.hypot(dx, dy);
+  if (d < (h.state === 'pull' ? 1.35 : 0.9)) return false;
+  const step = Math.min(d, (h.state === 'pull' ? 24 : 30) * DT);
+  t.x += dx / d * step; t.y += dy / d * step;
+  if (h.state === 'pull') { h.x = t.x; h.y = t.y; }
+  return true;
 }
 
 // Break the trail and everything it closes off from the edges and holes
@@ -89,13 +143,13 @@ function collapse(p) {
 }
 
 function move(p) {
-  for (const k of ['pulseCd', 'dashCd', 'dashTimer', 'jumpTimer', 'knockTimer']) p[k] = Math.max(0, p[k] - DT);
+  for (const k of ['stunTimer', 'hookCd', 'buildCd', 'pulseCd', 'dashCd', 'dashTimer', 'jumpTimer', 'knockTimer']) p[k] = Math.max(0, p[k] - DT);
   if (!p.alive) { p.fallScale = Math.max(0, p.fallScale - DT * 2); p.fallAngle += DT * 8; p.falling = p.fallScale > 0; return; }
   if (!p.jumpTimer) p.superLeap = false;
   const len = Math.hypot(p.mx, p.my), k = len > 1 ? 1 / len : 1;
   if (len > 0.1) { p.faceX = p.mx / len; p.faceY = p.my / len; }
   if (p.dashTimer) { const v = p.superLeap ? 20 : 15.5; p.vx = p.faceX * v; p.vy = p.faceY * v; }
-  else if (!p.knockTimer) { const v = p.jumpTimer ? 9.2 : SPEED; p.vx = p.mx * k * v; p.vy = p.my * k * v; }
+  else if (!p.knockTimer) { const v = p.stunTimer ? 2.2 : p.jumpTimer ? 9.2 : SPEED; p.vx = p.mx * k * v; p.vy = p.my * k * v; }
   p.x = clamp(p.x + p.vx * DT, 0.1, COLS - 0.1);
   p.y = clamp(p.y + p.vy * DT, 0.1, ROWS - 0.1);
   const speed = Math.hypot(p.vx, p.vy);
@@ -132,6 +186,7 @@ function tick() {
       time = Math.max(0, time - DT);
       grid.forEach(row => row.forEach(c => { if (c.s === 1 && (c.t -= DT) <= 0) c.s = 2; }));
       list.forEach(move);
+      hooks = hooks.filter(moveHook);
       const alive = list.filter(p => p.alive);
       if (!resetIn && (alive.length < 2 || !time)) { resetIn = 3; if (alive.length === 1) wins[alive[0].team]++; }
       if (resetIn && (resetIn -= DT) <= 0) { round++; reset(); }
@@ -140,9 +195,9 @@ function tick() {
   const snap = {
     type: 'snapshot', forceStart: fresh, modeSize: 1, selectedMap: 'orbit', cols: COLS, rows: ROWS, phase: 'playing',
     roundCountdown: countdown, timeLeft: time, round, blueWins: wins.blue, redWins: wins.red,
-    hooks: [], projectiles: [],
+    hooks: hooks.map(({ ownerId, team, x, y }) => ({ ownerId, team, x, y })), projectiles: [],
     players: list.map(({ trail, key, still, mx, my, seat, ...p }) => ({ ...p, name: 'لاعب ' + (seat + 1), skinId: '',
-      hookCd: 0, buildCd: 0, buildUses: 0, stunTimer: 0, invisTimer: 0, specialCd: 0,
+      invisTimer: 0, specialCd: 0,
       abilityUnlocked: true, moneyWalkTimer: 0, slowTimer: 0, speedBoostTimer: 0, silenceTimer: 0 }))
   };
   if (fresh) players.forEach((_, ws) => { ws.needStart = true; });
@@ -184,9 +239,10 @@ function page() {
             if (p.pulseCd > was.pulseCd + 1) { state.shockwaves.push({ x: p.x, y: p.y, radius: 0.2, maxRadius: 3.8, color: '#38bdf8', life: 0.32 }); if (!p.isHuman) Sound.play('pulse'); }
             if (p.jumpTimer > was.jumpTimer + 0.2) spawnParticles(p.x, p.y, '#e2e8f0', 8);
             if (p.dashTimer > was.dashTimer + 0.1) spawnParticles(p.x, p.y, '#38bdf8', 12);
+            if (p.buildUses < was.buildUses) { for (let n = 0; n < 12; n++) spawnParticles(p.x + Math.random() * 4 - 2, p.y + Math.random() * 4 - 2, '#a78bfa', 2); if (!p.isHuman) Sound.play('build'); }
             if (p.isHuman && p.carving && (Math.floor(p.x) !== Math.floor(was.x) || Math.floor(p.y) !== Math.floor(was.y))) Sound.play('carve');
           }
-          fxPlayers[p.id] = { falling: p.falling, pulseCd: p.pulseCd, jumpTimer: p.jumpTimer, dashTimer: p.dashTimer, x: p.x, y: p.y };
+          fxPlayers[p.id] = { falling: p.falling, pulseCd: p.pulseCd, jumpTimer: p.jumpTimer, dashTimer: p.dashTimer, buildUses: p.buildUses, x: p.x, y: p.y };
         });
       }, 90);
       `;
