@@ -239,7 +239,19 @@ function page() {
         settings.serverUrl = location.origin;
         connectWsServer({ type: 'v2_join' }, 'guest');
       }, 1500);
-      let fxGrid = [], fxPlayers = {}, quietUntil = 0;
+      let fxGrid = [], fxPlayers = {}, quietUntil = 0, lastPhase = '';
+      setInterval(() => {
+        const was = lastPhase;
+        lastPhase = state.phase;
+        if (was !== 'playing' || state.phase === 'playing') return;
+        const hero = state.players.find(p => p.alive && !p.falling);
+        if (state.phase === 'round_end') Sound.play(hero && hero.isHuman ? 'win' : 'lose');
+        if (!hero) return;
+        for (let n = 0; n < 4; n++) setTimeout(() => {
+          spawnParticles(hero.x, hero.y, n % 2 ? '#38bdf8' : '#facc15', 22);
+          state.shockwaves.push({ x: hero.x, y: hero.y, radius: 0.3, maxRadius: 4, color: '#facc15', life: 0.32 });
+        }, n * 300);
+      }, 60);
       setInterval(() => {
         if (state.phase !== 'playing' || !state.grid.length) return;
         let gone = 0, cracked = 0;
@@ -279,6 +291,9 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    // the server's seat decides which side this phone is on, so win/lose can't get swapped
+    ['function getLocalTeam() {', "function getLocalTeam() { if (state.net.role === 'guest' && state.net.myPlayerId) return state.net.myPlayerId.startsWith('r') ? 'red' : 'blue';"],
+    ['const oldX = p.x,', 'p.isHuman = sp.id === myId; const oldX = p.x,'],
     ["if (!msg.forceStart && (state.phase === 'match_end'", "if (msg.forceStart) state.net._lastRoundEndKey = null; if (!msg.forceStart && (state.phase === 'match_end'"],
     ["if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); }",
      "if (actionName === 'carve') { Sound.play('click'); toggleCarve(human); human.netCarve = { v: human.carving, until: Date.now() + 900 }; }"],
@@ -287,7 +302,7 @@ function page() {
     ['const soft = 1 - Math.exp(-7 * dt);', 'const soft = 1 - Math.exp(-(p.knockTimer > 0 ? 20 : moving ? (err > 1.5 ? 4 : 0.5) : (p.idle > 0.35 ? 8 : 0)) * dt);']
   ];
   for (const [a, b] of patches) html = html.replace(a, () => b);
-  return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); }));')
+  return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
     .replace('function connectWsServer(', () => boot + 'function connectWsServer(')
     .replace('p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : 5.6)', 'p.speedBoostTimer > 0 ? 7.8 : (p.slowTimer > 0 ? 3.2 : p.dashTimer > 0 ? (p.superLeap ? 20 : 15.5) : p.jumpTimer > 0 ? 9.2 : 7.6)');
 }
