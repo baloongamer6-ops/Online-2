@@ -24,6 +24,7 @@ const num = v => clamp(Number(v) || 0, -1, 1);
 const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 function handle(ws, msg) {
+  if (msg.type === 'relay' && players.has(ws) && msg.payload) msg = msg.payload;   // the game wraps what it sends
   if (msg.type === 'v2_join') {
     if (players.has(ws)) return true;
     const used = [...players.values()].map(p => p.seat);
