@@ -47,6 +47,11 @@ function leave(ws) {
 function handle(ws, msg) {
   const p = players.get(ws);
   if (!p) return false;
+  if (msg.type === 'ingame_chat') {   // no host here, so the server passes chat to the other player
+    const out = { type: 'ingame_chat', msgId: String(msg.msgId || '').slice(0, 60), slotId: p.id, senderName: String(msg.senderName || '').slice(0, 30),
+      senderCode: String(msg.senderCode || '').slice(0, 20), emoji: String(msg.emoji || '').slice(0, 8), text: String(msg.text || '').slice(0, 200) };
+    players.forEach((_, other) => { if (other !== ws) send(other, out); });
+  }
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
   if (msg.type === 'action' && p.alive && !countdown && !p.stunTimer) {
     if (msg.action === 'hook' && !p.hookCd) throwHook(p, Number(msg.dx) || 0, Number(msg.dy) || 0);
@@ -543,6 +548,8 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    // invites must register on this server from the first moment, not on the old one saved in the game
+    ['function initPresenceWs() {', 'function initPresenceWs() { settings.serverUrl = location.origin;'],
     // the server's seat decides which side this phone is on, so win/lose can't get swapped
     ['function getLocalTeam() {', "function getLocalTeam() { if (state.net.role === 'guest' && state.net.myPlayerId) return state.net.myPlayerId.startsWith('r') ? 'red' : 'blue';"],
     ['const oldX = p.x,', 'p.isHuman = sp.id === myId; const oldX = p.x,'],
