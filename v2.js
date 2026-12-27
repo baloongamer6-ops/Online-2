@@ -1,11 +1,16 @@
-// The server plays the role of the "host": it runs the match and every phone is an equal guest.
+// The server plays the role of the "host": it runs every match and each phone is an equal guest.
 const fs = require('fs'), path = require('path');
 const COLS = 44, ROWS = 30, DT = 0.05, SPEED = 7.6;
 const SEATS = [{ id: 'r0', team: 'red', x: 8.5, y: 15.5, fx: 1 }, { id: 'b0', team: 'blue', x: 35.5, y: 15.5, fx: -1 }];
+const NEEDED = 2;   // rounds to win a match, same as the game
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const num = v => clamp(Number(v) || 0, -1, 1);
+const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
+
+
+function createMatch() {
 const players = new Map();   // ws -> player
 let hooks = [], grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true, pause = 0, matchOver = false, endReason = '';
-const NEEDED = 2;   // rounds to win a match, same as the game
-
 const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 warning, 2 void
 function spawn(p) {
   const q = SEATS[p.seat];
@@ -21,24 +26,25 @@ function reset() {
 }
 reset();
 
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const num = v => clamp(Number(v) || 0, -1, 1);
-const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
+function join(ws) {
+  const seat = players.size ? 1 - [...players.values()][0].seat : 0;
+  const p = { seat, id: SEATS[seat].id, team: SEATS[seat].team };
+  players.set(ws, p);
+  send(ws, { type: 'lobby_sync', assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'ranked', isPublic: true, realCount: players.size, requiredCount: 2 });
+  if (players.size === 2) { round = 1; wins = { blue: 0, red: 0 }; reset(); }
+}
+
+// The opponent left: whoever stayed wins the match
+function leave(ws) {
+  if (!players.delete(ws) || players.size !== 1) return;
+  const [other, p] = [...players][0];
+  if (matchOver) return players.clear();   // already decided, keep the result on screen
+  wins[p.team] = NEEDED;
+  send(other, { type: 'round_end', phase: 'match_end', winnerTeam: p.team, reason: 'انسحب الخصم', round, blueWins: wins.blue, redWins: wins.red });
+  players.clear();
+}
 
 function handle(ws, msg) {
-  if (msg.type === 'relay' && players.has(ws) && msg.payload) msg = msg.payload;   // the game wraps what it sends
-  if (msg.type === 'v2_join') {
-    if (players.has(ws)) return true;
-    const used = [...players.values()].map(p => p.seat);
-    const seat = [0, 1].find(i => !used.includes(i));
-    if (seat === undefined) { send(ws, { type: 'join_error', reason: 'الغرفة مليانة' }); return true; }
-    const p = { seat, id: SEATS[seat].id, team: SEATS[seat].team };
-    players.set(ws, p);
-    ws.on('close', () => { players.delete(ws); fresh = true; });
-    send(ws, { type: 'lobby_sync', assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'private' });
-    round = 1; wins = { blue: 0, red: 0 }; reset();
-    return true;
-  }
   const p = players.get(ws);
   if (!p) return false;
   if (msg.type === 'input') { p.mx = num(msg.mx); p.my = num(msg.my); }
@@ -179,14 +185,14 @@ const encode = () => grid.map(row => row.map(c =>
   c.s === 2 ? '1' : c.s === 1 ? (c.team === 'blue' ? '2' : '3') : c.trail ? (c.trail === 'blue' ? '4' : '5') : '0').join('')).join('');
 
 function tick() {
-  if (!players.size) return;
+  if (players.size < 2) return;   // still waiting for an opponent
   const list = [...players.values()];
   if (pause) {   // the phones are showing the round or match result
     if ((pause = Math.max(0, pause - DT))) return;
     if (matchOver) { round = 1; wins = { blue: 0, red: 0 }; } else round++;
     reset();
   }
-  if (list.length === 2) {
+  {
     if (countdown) countdown = Math.max(0, countdown - DT);
     else {
       time = Math.max(0, time - DT);
@@ -232,18 +238,39 @@ function tick() {
   });
 }
 
+return { players, join, leave, handle, tick };
+}
+
+const matches = new Set();
+const matchOf = ws => [...matches].find(m => m.players.has(ws));
+
+function route(ws, msg) {
+  if (msg.type === 'relay' && msg.payload && matchOf(ws)) msg = msg.payload;   // the game wraps what it sends
+  const current = matchOf(ws);
+  // 1v1 ranked is run by the server; everything else still goes to the old rooms in server.js
+  if (msg.type === 'join_public' && msg.modeSize === 1) {
+    if (current) return true;
+    let match = [...matches].find(m => m.players.size === 1);
+    if (!match) matches.add(match = createMatch());
+    match.join(ws);
+    ws.on('close', () => { match.leave(ws); if (!match.players.size) matches.delete(match); });
+    return true;
+  }
+  if (!current) return false;
+  return current.handle(ws, msg);
+}
+
 // Serve the real game, set to join this server as a guest
 function page() {
   let html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
   const boot = `setTimeout(() => {
         settings.serverUrl = location.origin;
-        connectWsServer({ type: 'v2_join' }, 'guest');
       }, 1500);
       let fxGrid = [], fxPlayers = {}, quietUntil = 0, lastPhase = '';
       setInterval(() => {
         const was = lastPhase;
         lastPhase = state.phase;
-        if (was !== 'playing' || state.phase === 'playing') return;
+        if (state.net.role !== 'guest' || was !== 'playing' || state.phase === 'playing') return;
         const hero = state.players.find(p => p.alive && !p.falling);
         if (state.phase === 'round_end') Sound.play(hero && hero.isHuman ? 'win' : 'lose');
         if (!hero) return;
@@ -253,7 +280,7 @@ function page() {
         }, n * 300);
       }, 60);
       setInterval(() => {
-        if (state.phase !== 'playing' || !state.grid.length) return;
+        if (state.net.role !== 'guest' || state.phase !== 'playing' || !state.grid.length) return;   // offline and bot games have their own effects
         let gone = 0, cracked = 0;
         state.grid.forEach((row, r) => row.forEach((cell, c) => {
           const i = r * row.length + c, was = fxGrid[i];
@@ -313,6 +340,6 @@ function page() {
 module.exports = (app) => {
   const html = page();
   app.get('/v2', (_req, res) => res.type('html').send(html));
-  setInterval(tick, DT * 1000);
-  return handle;
+  setInterval(() => matches.forEach(m => { m.tick(); if (!m.players.size) matches.delete(m); }), DT * 1000);
+  return route;
 };
