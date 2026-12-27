@@ -382,6 +382,39 @@ function buildNinja3D(skin, team, isHuman) {
   const dashAura = ring(bodyGroup, 0.55, 0.045, new T.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 }), 0, 0.55, 0);
   dashAura.visible = false;
 
+  // Speed: glue the still pieces of each joint together (same look, far fewer draw calls)
+  if (T.BufferGeometry) {
+    const keep = new Set([...blinkLids, shadowMesh, groundRing, aimArrow, dashAura]);
+    const groups = [];
+    const walk = o => { groups.push(o); o.children.forEach(walk); };
+    walk(bodyGroup);
+    groups.forEach(g => {
+      const byMat = new Map();
+      g.children.forEach(o => {
+        if (!o.isMesh || o.children.length || keep.has(o)) return;
+        if (!byMat.has(o.material)) byMat.set(o.material, []);
+        byMat.get(o.material).push(o);
+      });
+      byMat.forEach((list, material) => {
+        if (list.length < 2) return;
+        const parts = list.map(o => {
+          o.updateMatrix();
+          const geo = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+          return geo.applyMatrix4(o.matrix);
+        });
+        const merged = new T.BufferGeometry();
+        ['position', 'normal', 'uv'].forEach(name => {
+          const data = new Float32Array(parts.reduce((n, p) => n + p.attributes[name].array.length, 0));
+          let at = 0;
+          parts.forEach(p => { data.set(p.attributes[name].array, at); at += p.attributes[name].array.length; });
+          merged.setAttribute(name, new T.BufferAttribute(data, name === 'uv' ? 2 : 3));
+        });
+        list.forEach(o => g.remove(o));
+        g.add(new T.Mesh(merged, material));
+      });
+    });
+  }
+
   // Physics: runs right before each render, after the game has posed hips and shoulders
   const spring = (k, damp) => { let x = 0, v = 0; return (target, dt) => { v += ((target - x) * k - v * damp) * dt; x += v * dt; return x; }; };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -420,6 +453,36 @@ function buildNinja3D(skin, team, isHuman) {
   return { root, bodyGroup, torso, leftLegPivot: L.hip, rightLegPivot: R.hip, leftArmPivot: A.shoulder, rightArmPivot: B.shoulder,
     headGroup, tailPivot, clothRibbons, shadowMesh, groundRing, ringMat, aimArrow, dashAura, blinkLids,
     baseTorsoY: 0.5, baseArmY: 0.65, baseHeadY: 0.99, skinId: skin.id };
+}
+
+function lagMeter() {
+  if (!/[?&]fps/.test(location.search)) return;
+  let frames = 0, worstFrame = 0, lastFrame = performance.now(), worstNet = null, lastNet = 0;
+  const Real = window.WebSocket;
+  window.WebSocket = class extends Real {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener('message', () => {
+        const now = performance.now(), gap = now - lastNet;
+        if (lastNet && gap < 2000) worstNet = Math.max(worstNet || 0, gap);   // longer gaps are round breaks
+        lastNet = now;
+      });
+    }
+  };
+  const count = now => { frames++; worstFrame = Math.max(worstFrame, now - lastFrame); lastFrame = now; requestAnimationFrame(count); };
+  requestAnimationFrame(count);
+  let box, since = performance.now();
+  setInterval(() => {
+    if (!document.body) return;
+    if (!box) {
+      box = document.body.appendChild(document.createElement('div'));
+      box.id = 'lag-meter';
+      box.style.cssText = 'position:fixed;top:2px;left:50%;transform:translateX(-50%);z-index:999;background:#000;color:#4ade80;font:11px monospace;padding:2px 6px;pointer-events:none;direction:ltr;white-space:nowrap';
+    }
+    const now = performance.now();
+    box.textContent = 'FPS ' + Math.round(frames * 1000 / (now - since)) + ' | frame ' + Math.round(worstFrame) + 'ms | net ' + (worstNet === null ? '-' : Math.round(worstNet) + 'ms');
+    frames = 0; worstFrame = 0; worstNet = null; since = now;
+  }, 1000);
 }
 
 // Serve the real game, set to join this server as a guest
@@ -502,6 +565,17 @@ function page() {
     #result-mvp-card span { font-size: 9px; padding: 1px 5px; }
     #result-main-title { font-size: 30px; line-height: 1.1; }
   }</style></head>`);
+  // solid (not see-through) game controls
+  html = html.replace('</head>', () => `<style>
+    .ff-circle-btn { background: #0f172a !important; }
+    .ff-pull-btn { background: radial-gradient(circle, #9d174d 0%, #0f172a 100%) !important; }
+    #joystick-base { background: #1e293b !important; }
+    #joystick-knob { opacity: 1 !important; }
+    .ff-circle-btn, .ff-pull-btn, #joystick-base { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+    .hud-item:not(#touch-special) { opacity: 1 !important; }
+  </style></head>`);
+  // lag meter, only when the link ends with ?fps
+  html = html.replace('</head>', () => '<script>(' + lagMeter.toString() + ')()</script></head>');
   // some menu elements don't exist in the page; without ?. the round/match result handler crashes halfway
   html = html.replace(/\b(elModalInstr|elModeRow|elDiffRow)\.classList\./g, '$1?.classList.');
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
