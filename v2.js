@@ -260,6 +260,168 @@ function route(ws, msg) {
   return current.handle(ws, msg);
 }
 
+// Cartoon ninja with jointed knees, elbows and ankles; loose parts swing on springs
+function buildNinja3D(skin, team, isHuman) {
+  const T = THREE;
+  const teamColor = team === 'blue' ? 0x18b7f0 : 0xf43f5e;
+  const mat = (color, roughness = 0.6) => new T.MeshStandardMaterial({ color, roughness, metalness: 0.05, emissive: color, emissiveIntensity: 0.12 });
+  const suit = mat(0x283556), dark = mat(0x151c30), accent = mat(teamColor, 0.5), face = mat(0xf6c7a3), wrap = mat(0xd9dee8), metal = mat(0xb8c4d6, 0.3), gold = mat(0xfbbf24, 0.35);
+  const ink = new T.MeshBasicMaterial({ color: 0x101522 }), white = new T.MeshBasicMaterial({ color: 0xffffff });
+  const group = (parent, x = 0, y = 0, z = 0) => { const g = new T.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+  const mesh = (parent, geo, m, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1) => { const o = new T.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); parent.add(o); return o; };
+  const ball = (p, r, m, x, y, z, sx, sy, sz) => mesh(p, new T.SphereGeometry(r, 18, 14), m, x, y, z, sx, sy, sz);
+  const tube = (p, top, bottom, h, m, x, y, z) => mesh(p, new T.CylinderGeometry(top, bottom, h, 14), m, x, y, z);
+  const box = (p, w, h, d, m, x, y, z) => mesh(p, new T.BoxGeometry(w, h, d), m, x, y, z);
+  const ring = (p, r, thick, m, x, y, z) => { const o = mesh(p, new T.TorusGeometry(r, thick, 10, 24), m, x, y, z); o.rotation.x = Math.PI / 2; return o; };
+
+  const root = new T.Group();
+  const bodyGroup = group(root);
+
+  const leg = side => {
+    const hip = group(bodyGroup, side * 0.115, 0.36, 0);
+    ball(hip, 0.092, suit);
+    tube(hip, 0.092, 0.075, 0.14, suit, 0, -0.07, 0);
+    const knee = group(hip, 0, -0.14, 0);
+    ball(knee, 0.076, suit);
+    tube(knee, 0.075, 0.064, 0.13, suit, 0, -0.065, 0);
+    ring(knee, 0.072, 0.014, wrap, 0, -0.055, 0);
+    ring(knee, 0.069, 0.014, wrap, 0, -0.092, 0);
+    const ankle = group(knee, 0, -0.13, 0);
+    ball(ankle, 0.092, dark, 0, -0.012, 0.038, 1, 0.66, 1.4);
+    return { hip, knee, ankle };
+  };
+  const L = leg(-1), R = leg(1);
+
+  const torso = group(bodyGroup, 0, 0.5, 0);
+  tube(torso, 0.15, 0.2, 0.3, suit, 0, 0.02, 0);
+  ball(torso, 0.15, suit, 0, 0.17, 0, 1, 0.6, 1);
+  ball(torso, 0.2, suit, 0, -0.13, 0, 1, 0.45, 1);
+  [-1, 1].forEach(s => { box(torso, 0.035, 0.21, 0.02, wrap, s * 0.045, 0.085, 0.172).rotation.set(-0.16, 0, s * 0.42); });
+  tube(torso, 0.195, 0.203, 0.065, accent, 0, -0.08, 0);
+  ball(torso, 0.042, accent, 0.07, -0.08, 0.195);
+  const sashTails = [0.045, 0.105].map((x, i) => {
+    const p = group(torso, x, -0.1, 0.2);
+    box(p, 0.048, 0.15 - i * 0.03, 0.016, accent, 0, -0.07 + i * 0.015, 0);
+    return p;
+  });
+
+  const sword = group(torso, 0, 0.05, -0.21);
+  const blade = group(sword); blade.rotation.z = -0.7;
+  box(blade, 0.062, 0.46, 0.045, dark, 0, -0.03, 0);
+  box(blade, 0.12, 0.025, 0.07, gold, 0, 0.215, 0);
+  tube(blade, 0.028, 0.028, 0.15, accent, 0, 0.3, 0);
+  ball(blade, 0.034, gold, 0, 0.385, 0);
+
+  const arm = side => {
+    const shoulder = group(bodyGroup, side * 0.235, 0.65, 0);
+    ball(shoulder, 0.085, suit);
+    tube(shoulder, 0.08, 0.064, 0.12, suit, side * 0.012, -0.06, 0);
+    const elbow = group(shoulder, side * 0.024, -0.12, 0);
+    ball(elbow, 0.066, suit);
+    tube(elbow, 0.064, 0.056, 0.11, dark, 0, -0.055, 0);
+    ring(elbow, 0.062, 0.013, wrap, 0, -0.052, 0);
+    ring(elbow, 0.06, 0.013, wrap, 0, -0.085, 0);
+    const hand = group(elbow, 0, -0.12, 0);
+    ball(hand, 0.07, face, 0, -0.02, 0);
+    ball(hand, 0.028, face, -side * 0.052, -0.005, 0.03);
+    return { shoulder, elbow, hand };
+  };
+  const A = arm(-1), B = arm(1);
+
+  const headGroup = group(bodyGroup, 0, 0.99, 0);
+  ball(headGroup, 0.35, suit);
+  ball(headGroup, 0.27, face, 0, -0.005, 0.135, 1, 0.66, 0.86);
+  ball(headGroup, 0.3, dark, 0, -0.14, 0.085, 0.98, 0.5, 0.96);
+  const blinkLids = [-1, 1].map(s => {
+    ball(headGroup, 0.058, white, s * 0.098, 0.012, 0.345, 0.95, 1.12, 0.35);
+    ball(headGroup, 0.037, ink, s * 0.09, 0.008, 0.364, 0.95, 1.15, 0.35);
+    ball(headGroup, 0.013, white, s * 0.09 + 0.014, 0.028, 0.378);
+    box(headGroup, 0.115, 0.022, 0.03, ink, s * 0.1, 0.09, 0.362).rotation.z = s * 0.24;
+    const lid = ball(headGroup, 0.062, face, s * 0.096, 0.012, 0.37, 1, 0.01, 0.45);
+    lid.visible = false;
+    return lid;
+  });
+  tube(headGroup, 0.322, 0.352, 0.09, accent, 0, 0.155, 0);
+  box(headGroup, 0.19, 0.078, 0.03, metal, 0, 0.155, 0.345);
+  ball(headGroup, 0.022, gold, 0, 0.155, 0.362, 1, 1, 0.5);
+  const tuft = group(headGroup, 0, 0.33, 0.04);
+  mesh(tuft, new T.CylinderGeometry(0.004, 0.06, 0.13, 10), dark, 0, 0.055, 0);
+
+  const tailPivot = group(headGroup, -0.2, 0.15, -0.28);
+  ball(tailPivot, 0.055, accent);
+  const clothRibbons = [[0.1, 0.075, -0.3, 0.55, 0], [0.09, 0.062, -0.75, 0.8, 1.45]].map(([len, width, baseZ, baseY, phase]) => {
+    let parent = tailPivot;
+    const segs = [0, 1, 2, 3].map(i => {
+      const pivot = group(parent, i ? -len : -0.02, 0, 0);
+      if (!i) pivot.rotation.set(0.08, baseY, baseZ);
+      box(pivot, len * 1.08, width * (1 - i * 0.14), 0.014, accent, -len / 2, 0, 0);
+      parent = pivot;
+      return { pivot, baseZ: i ? 0 : baseZ, baseY: i ? 0 : baseY };
+    });
+    return { segs, phase, velLift: 0, curLift: 0 };
+  });
+
+  if (!window._ninjaShadow) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d'), rad = g.createRadialGradient(64, 64, 10, 64, 64, 60);
+    rad.addColorStop(0, 'rgba(0,0,0,0.7)'); rad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = rad; g.fillRect(0, 0, 128, 128);
+    window._ninjaShadow = new T.CanvasTexture(c);
+  }
+  const flat = (geo, m, y, z = 0) => { const o = mesh(root, geo, m, 0, y, z); o.rotation.x = -Math.PI / 2; return o; };
+  const shadowMesh = flat(new T.CircleGeometry(0.52, 24), new T.MeshBasicMaterial({ map: window._ninjaShadow, transparent: true, depthWrite: false }), 0.015);
+  const ringMat = new T.MeshBasicMaterial({ color: isHuman ? 0x00f0ff : teamColor, transparent: true, opacity: isHuman ? 0.95 : 0.72, side: T.DoubleSide, depthWrite: false });
+  const groundRing = flat(new T.RingGeometry(0.42, 0.53, 28), ringMat, 0.025);
+  let aimArrow = null;
+  if (isHuman) {
+    const s = new T.Shape();
+    s.moveTo(0, 0.22); s.lineTo(-0.14, -0.1); s.lineTo(0, -0.02); s.lineTo(0.14, -0.1); s.closePath();
+    aimArrow = mesh(bodyGroup, new T.ShapeGeometry(s), new T.MeshBasicMaterial({ color: 0x00f0ff, side: T.DoubleSide, depthWrite: false }), 0, 0.03, 0.68);
+    aimArrow.rotation.x = -Math.PI / 2;
+  }
+  const dashAura = ring(bodyGroup, 0.55, 0.045, new T.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 }), 0, 0.55, 0);
+  dashAura.visible = false;
+
+  // Physics: runs right before each render, after the game has posed hips and shoulders
+  const spring = (k, damp) => { let x = 0, v = 0; return (target, dt) => { v += ((target - x) * k - v * damp) * dt; x += v * dt; return x; }; };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const sp = { speed: spring(120, 12), bob: spring(160, 9), sway: spring(70, 6), sword: spring(90, 5), tuft: spring(110, 5), elbowL: spring(200, 16), elbowR: spring(200, 16) };
+  let last = 0, px = 0, pz = 0, py = 0;
+  const animate = () => {
+    const now = performance.now() / 1000, dt = clamp(now - last, 0.001, 0.033);
+    const x = root.position.x, z = root.position.z, y = bodyGroup.position.y;
+    const jumped = !last || Math.hypot(x - px, z - pz) > 2;   // first frame or respawn
+    const speed = sp.speed(jumped ? 0 : clamp(Math.hypot(x - px, z - pz) / dt / 8, 0, 1.6), dt);
+    const bob = sp.bob(jumped ? 0 : clamp((y - py) / dt, -4, 4) * 0.12, dt);
+    last = now; px = x; pz = z; py = y;
+    const step = L.hip.rotation.x - R.hip.rotation.x;
+    [L, R].forEach(({ hip, knee, ankle }) => {
+      const h = hip.rotation.x;
+      knee.rotation.x = Math.abs(h) > 1.2 ? 0.15 : clamp(-h * 0.9, 0, 1.3) + clamp(h * 0.7, 0, 0.9);
+      ankle.rotation.x = Math.abs(h) > 1.2 ? 0 : -(h + knee.rotation.x) * 0.6;
+    });
+    [[A, sp.elbowL], [B, sp.elbowR]].forEach(([arm, s]) => {
+      const a = arm.shoulder.rotation.x;
+      const bend = Math.abs(a) > 2 ? -0.2 : -0.3 - clamp(speed * 0.6 + Math.abs(a) * 0.3, 0, 0.9);
+      arm.elbow.rotation.x = s(bend, dt);
+      arm.hand.rotation.x = (bend - arm.elbow.rotation.x) * 0.6;
+    });
+    const breathe = Math.sin(now * 3);
+    torso.rotation.set(speed * 0.12, step * 0.08, 0);
+    torso.scale.set(1, 1 + breathe * 0.015, 1);
+    const sway = sp.sway(step * 0.25, dt);
+    sword.rotation.set(sp.sword(speed * 0.18 + bob, dt), 0, sway * 0.5);
+    sashTails.forEach((p, i) => p.rotation.set(-speed * 0.7 - Math.abs(bob) + Math.sin(now * 7 + i * 2) * 0.08 * (0.3 + speed), 0, sway + (i ? 0.2 : -0.05)));
+    tuft.rotation.set(sp.tuft(-speed * 0.6 + bob * 1.5, dt), 0, sway * 0.6 + breathe * 0.04);
+  };
+  const update = root.updateMatrixWorld;
+  root.updateMatrixWorld = function (force) { animate(); update.call(this, force); };
+
+  return { root, bodyGroup, torso, leftLegPivot: L.hip, rightLegPivot: R.hip, leftArmPivot: A.shoulder, rightArmPivot: B.shoulder,
+    headGroup, tailPivot, clothRibbons, shadowMesh, groundRing, ringMat, aimArrow, dashAura, blinkLids,
+    baseTorsoY: 0.5, baseArmY: 0.65, baseHeadY: 0.99, skinId: skin.id };
+}
+
 // Serve the real game, set to join this server as a guest
 function page() {
   let html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
@@ -330,6 +492,9 @@ function page() {
   ];
   for (const [a, b] of patches) html = html.replace(a, () => b);
   html = html.replace("'⏳ بانتظار القائد...'", "'⏳ مباراة جديدة بعد شوي...'");
+  // new ninja model (the function above is sent to the phone as is)
+  const sig = 'function buildDefault3DCharacter(skin, team, isHuman) {';
+  if (html.includes(sig)) html = html.replace(sig, () => buildNinja3D.toString() + '\n      ' + sig + " if (!skin || skin.id === 'ninja') return buildNinja3D(skin || { id: 'ninja' }, team, isHuman);");
   // some menu elements don't exist in the page; without ?. the round/match result handler crashes halfway
   html = html.replace(/\b(elModalInstr|elModeRow|elDiffRow)\.classList\./g, '$1?.classList.');
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
