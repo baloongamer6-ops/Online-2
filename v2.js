@@ -495,6 +495,13 @@ function page() {
   // new ninja model (the function above is sent to the phone as is)
   const sig = 'function buildDefault3DCharacter(skin, team, isHuman) {';
   if (html.includes(sig)) html = html.replace(sig, () => buildNinja3D.toString() + '\n      ' + sig + " if (!skin || skin.id === 'ninja') return buildNinja3D(skin || { id: 'ninja' }, team, isHuman);");
+  // short landscape phones: move the MVP card to the corner so it doesn't cover the characters
+  html = html.replace('</head>', () => `<style>@media (max-height: 520px) {
+    #result-mvp-card { position: absolute; top: 8px; left: 8px; margin: 0; width: 27vw; max-width: 230px; padding: 5px 6px; }
+    #result-mvp-card div { font-size: 10px; line-height: 1.5; gap: 3px; margin-top: 3px; }
+    #result-mvp-card span { font-size: 9px; padding: 1px 5px; }
+    #result-main-title { font-size: 30px; line-height: 1.1; }
+  }</style></head>`);
   // some menu elements don't exist in the page; without ?. the round/match result handler crashes halfway
   html = html.replace(/\b(elModalInstr|elModeRow|elDiffRow)\.classList\./g, '$1?.classList.');
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
