@@ -576,6 +576,9 @@ function page() {
   </style></head>`);
   // lag meter, only when the link ends with ?fps
   html = html.replace('</head>', () => '<script>(' + lagMeter.toString() + ')()</script></head>');
+  // slightly lower 3D resolution for smoother play (buttons and text stay sharp); add ?hd to the link for the old one
+  html = html.replace('threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));',
+    () => 'threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, /[?&]hd/.test(location.search) ? 1.5 : 1.15));');
   // some menu elements don't exist in the page; without ?. the round/match result handler crashes halfway
   html = html.replace(/\b(elModalInstr|elModeRow|elDiffRow)\.classList\./g, '$1?.classList.');
   return html.replace('function updateGuestVisuals(dt) {', m => m + ' if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 28); state.hooks.forEach(h => { h.x += (h.vx || 0) * dt; h.y += (h.vy || 0) * dt; }); state.grid.forEach(row => row.forEach(c => { if (c.buildFlash > 0) c.buildFlash = Math.max(0, c.buildFlash - dt * 2.5); if (state.phase !== \'playing\' && c.dropAnim > 0) c.dropAnim = Math.max(0, c.dropAnim - dt * 3); }));')
