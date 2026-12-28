@@ -495,6 +495,8 @@ function page() {
   let html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
   const boot = `setTimeout(() => {
         settings.serverUrl = location.origin;
+        const urlBox = typeof inputServerUrl !== 'undefined' && inputServerUrl;
+        if (urlBox && urlBox.parentElement) urlBox.parentElement.style.display = 'none';
       }, 1500);
       let fxGrid = [], fxPlayers = {}, quietUntil = 0, lastPhase = '';
       setInterval(() => {
