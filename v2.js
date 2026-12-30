@@ -30,7 +30,7 @@ function join(ws) {
   const seat = players.size ? 1 - [...players.values()][0].seat : 0;
   const p = { seat, id: SEATS[seat].id, team: SEATS[seat].team };
   players.set(ws, p);
-  send(ws, { type: 'lobby_sync', assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'ranked', isPublic: true, realCount: players.size, requiredCount: 2 });
+  send(ws, { type: 'lobby_sync', serverMatch: true, assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'ranked', isPublic: true, realCount: players.size, requiredCount: 2 });
   if (players.size === 2) { round = 1; wins = { blue: 0, red: 0 }; reset(); }
 }
 
@@ -550,6 +550,9 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    // leaving a server match must not leave the player sitting in a "party" lobby
+    ["msg.type === 'lobby_sync') {", "msg.type === 'lobby_sync') { state.net.serverMatch = !!msg.serverMatch;"],
+    ['function openLobby() {', 'function openLobby() { if (state.net.serverMatch) leaveRoom();'],
     // invites must register on this server from the first moment, not on the old one saved in the game
     ['function initPresenceWs() {', 'function initPresenceWs() { settings.serverUrl = location.origin;'],
     // the server's seat decides which side this phone is on, so win/lose can't get swapped
