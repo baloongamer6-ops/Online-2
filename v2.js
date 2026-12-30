@@ -8,7 +8,7 @@ const num = v => clamp(Number(v) || 0, -1, 1);
 const send = (ws, o) => { if (ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
 
-function createMatch() {
+function createMatch(partyKey) {
 const players = new Map();   // ws -> player
 let hooks = [], grid, time, round = 1, wins = { blue: 0, red: 0 }, countdown = 0, resetIn = 0, fresh = true, pause = 0, matchOver = false, endReason = '';
 const newCell = () => ({ s: 0, t: 0, team: null, trail: null });  // s: 0 ok, 1 warning, 2 void
@@ -30,7 +30,7 @@ function join(ws) {
   const seat = players.size ? 1 - [...players.values()][0].seat : 0;
   const p = { seat, id: SEATS[seat].id, team: SEATS[seat].team };
   players.set(ws, p);
-  send(ws, { type: 'lobby_sync', serverMatch: true, assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: 'ranked', isPublic: true, realCount: players.size, requiredCount: 2 });
+  send(ws, { type: 'lobby_sync', serverMatch: true, assignedId: p.id, modeSize: 1, selectedMap: 'orbit', playMode: partyKey ? 'private' : 'ranked', isPublic: !partyKey, realCount: players.size, requiredCount: 2 });
   if (players.size === 2) { round = 1; wins = { blue: 0, red: 0 }; reset(); }
 }
 
@@ -255,8 +255,9 @@ function route(ws, msg) {
   // 1v1 ranked is run by the server; everything else still goes to the old rooms in server.js
   if (msg.type === 'join_public' && msg.modeSize === 1) {
     if (current) return true;
-    let match = [...matches].find(m => m.players.size === 1);
-    if (!match) matches.add(match = createMatch());
+    const key = msg.partyKey ? String(msg.partyKey).slice(0, 40) : undefined;
+    let match = [...matches].find(m => m.players.size === 1 && m.key === key);
+    if (!match) { matches.add(match = createMatch(key)); match.key = key; }
     match.join(ws);
     ws.on('close', () => { match.leave(ws); if (!match.players.size) matches.delete(match); });
     return true;
@@ -550,6 +551,19 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    // a party of two in 1v1: the leader's start moves both phones to a server match, so neither one is the host
+    ['function startNewMatch() {', `function startNewMatch() {
+        if (state.net.role === 'host' && !state.net.isPublic && state.modeSize === 1 && Object.keys(state.net.remoteSlots || {}).length === 1) {
+          const partyKey = 'p' + Math.random().toString(36).slice(2, 12);
+          netSend({ type: 'v2_party_go', key: partyKey });
+          setTimeout(() => connectWsServer({ type: 'join_public', modeSize: 1, partyKey }, 'guest'), 600);
+          return;
+        }`],
+    ['function handleNetMessage(msg, sourceConn, bcSenderKey) {', `function handleNetMessage(msg, sourceConn, bcSenderKey) {
+        if (msg && msg.type === 'v2_party_go' && state.net.role === 'guest') {
+          connectWsServer({ type: 'join_public', modeSize: 1, partyKey: msg.key }, 'guest');
+          return;
+        }`],
     // leaving a server match must not leave the player sitting in a "party" lobby
     ["msg.type === 'lobby_sync') {", "msg.type === 'lobby_sync') { state.net.serverMatch = !!msg.serverMatch;"],
     ['function openLobby() {', 'function openLobby() { if (state.net.serverMatch) leaveRoom();'],
