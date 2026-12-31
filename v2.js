@@ -125,7 +125,8 @@ function moveHook(h) {
   if (d < (h.state === 'pull' ? 1.35 : 0.9)) return false;
   const step = Math.min(h.state === 'pull' ? d - 1.3 : d, (h.state === 'pull' ? 33 : 40) * DT);
   t.x += dx / d * step; t.y += dy / d * step;
-  if (h.state === 'pull') { h.x = t.x; h.y = t.y; t.knockTimer = t.stunTimer = 0.15; }
+  if (h.state === 'pull') { h.x = t.x; h.y = t.y; t.knockTimer = t.stunTimer = 0.15; t.vx = t.vy = 0; t.dashTimer = 0;   // no leftover push against the rope
+    if ((h.pulled = (h.pulled || 0) + DT) > 1) return false; }
   return true;
 }
 
@@ -496,6 +497,15 @@ function page() {
   let html = fs.readFileSync(path.join(__dirname, 'fracture-arena.html'), 'utf8');
   const boot = `setTimeout(() => {
         settings.serverUrl = location.origin;
+        ['input-setup-name', 'input-prof-name'].forEach(id => {
+          const field = document.getElementById(id);
+          if (field && field.parentElement) field.parentElement.style.display = 'none';
+        });
+        if (profile.cloudUsername && profile.name !== profile.cloudUsername.slice(0, 16)) {
+          profile.name = profile.cloudUsername.slice(0, 16);
+          saveProfile();
+          syncLobbyUI();
+        }
         const urlBox = typeof inputServerUrl !== 'undefined' && inputServerUrl;
         if (urlBox && urlBox.parentElement) urlBox.parentElement.style.display = 'none';
       }, 1500);
@@ -503,7 +513,7 @@ function page() {
       setInterval(() => {
         const was = lastPhase;
         lastPhase = state.phase;
-        if (state.net.role !== 'guest' || was !== 'playing' || state.phase === 'playing') return;
+        if (state.net.role !== 'guest' || was !== 'playing' || !['round_end', 'match_end', 'victory_arena'].includes(state.phase)) return;
         const hero = state.players.find(p => p.alive && !p.falling);
         if (state.phase === 'round_end') Sound.play(hero && hero.isHuman ? 'win' : 'lose');
         if (!hero) return;
@@ -551,6 +561,8 @@ function page() {
   // the game only fades screen shake on the host, so guests need it too
   // hide network delay: keep the button state and don't drag the local player back to old positions
   const patches = [
+    // the account name is the player name
+    ['profile.cloudUsername = data.username;', 'profile.cloudUsername = data.username; profile.name = data.username.slice(0, 16);'],
     // a party of two in 1v1: the leader's start moves both phones to a server match, so neither one is the host
     ['function startNewMatch() {', `function startNewMatch() {
         if (state.net.role === 'host' && !state.net.isPublic && state.modeSize === 1 && Object.keys(state.net.remoteSlots || {}).length === 1) {
@@ -566,7 +578,7 @@ function page() {
         }`],
     // leaving a server match must not leave the player sitting in a "party" lobby
     ["msg.type === 'lobby_sync') {", "msg.type === 'lobby_sync') { state.net.serverMatch = !!msg.serverMatch;"],
-    ['function openLobby() {', 'function openLobby() { if (state.net.serverMatch) leaveRoom();'],
+    ['function openLobby() {', 'function openLobby() { if (state.net.serverMatch) leaveRoom(); [state.particles, state.shockwaves, state.hooks, state.floatingTexts].forEach(a => { if (a) a.length = 0; });'],
     // invites must register on this server from the first moment, not on the old one saved in the game
     ['function initPresenceWs() {', 'function initPresenceWs() { settings.serverUrl = location.origin;'],
     // the server's seat decides which side this phone is on, so win/lose can't get swapped
